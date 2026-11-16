@@ -1,0 +1,84 @@
+# Lancement complet :  docker compose up --build     puis  http://localhost:8080
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: demandia
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-demandia}
+      POSTGRES_DB: demandia
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U demandia -d demandia"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build: .
+    environment: &app-env
+      DATABASE_URL: postgresql://demandia:${POSTGRES_PASSWORD:-demandia}@db:5432/demandia
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: ${SECRET_KEY:?Définissez SECRET_KEY dans le fichier .env}
+      DEMANDIA_ENV: prod
+      APP_URL: ${APP_URL:-http://localhost:8080}
+      UPLOAD_DIR: /data/uploads
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-DemandIA <no-reply@demandia.local>}
+    volumes:
+      - uploads:/data/uploads
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    ports:
+      - "8000:8000"          # documentation interactive : http://localhost:8000/docs
+    restart: unless-stopped
+
+  worker:                    # exécute les imports de fichiers et les recalculs
+    build: .
+    command: ["python", "run_worker.py", "worker"]
+    environment: *app-env
+    volumes:
+      - uploads:/data/uploads
+    depends_on:
+      api: {condition: service_healthy}
+    restart: unless-stopped
+
+  scheduler:                 # déclenche le recalcul de chaque nuit à 02:00
+    build: .
+    command: ["python", "run_worker.py", "scheduler"]
+    environment: *app-env
+    depends_on:
+      api: {condition: service_healthy}
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.web
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+  uploads:
